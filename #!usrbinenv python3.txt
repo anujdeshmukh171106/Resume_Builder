@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""
+Python backend for the Resume Builder application.
+This provides additional functionality like resume parsing,
+PDF generation, and text processing.
+"""
+
+import os
+import json
+import base64
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+import logging
+
+# Set up logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = Flask(__name__)
+CORS(app)  # Enable CORS for all routes
+
+# Store resume data in memory for development
+resume_data = {}
+
+@app.route('/health', methods=['GET'])
+def health_check():
+    """Health check endpoint to verify Python server is running."""
+    return jsonify({"status": "healthy", "service": "python_backend"})
+
+@app.route('/parse-resume', methods=['POST'])
+def parse_resume():
+    """Parse resume text and extract structured data."""
+    try:
+        data = request.json
+        if not data or 'text' not in data:
+            return jsonify({"error": "No resume text provided"}), 400
+            
+        resume_text = data['text']
+        
+        # Basic parsing logic - in a real app this would be more sophisticated
+        # using NLP or ML to extract fields accurately
+        parsed_data = {
+            "parsed": True,
+            "fields": {
+                "name": extract_name(resume_text),
+                "email": extract_email(resume_text),
+                "skills": extract_skills(resume_text),
+                "experience": extract_experience(resume_text),
+                "education": extract_education(resume_text)
+            }
+        }
+        
+        return jsonify(parsed_data)
+    except Exception as e:
+        logger.error(f"Error parsing resume: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/generate-pdf', methods=['POST'])
+def generate_pdf():
+    """Generate a PDF version of the resume with advanced formatting using ReportLab."""
+    try:
+        import io
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib import colors
+        from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
+        from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+        from reportlab.lib.units import inch, cm
+        import base64
+        
+        data = request.json
+        if not data or 'resumeData' not in data:
+            return jsonify({"error": "No resume data provided"}), 400
+            
+        resume = data['resumeData']
+        template_id = resume.get('templateId', 'modern')
+        accent_color = resume.get('accentColor', '#3B82F6')
+        
+        # Convert hex color to RGB for ReportLab
+        if accent_color.startswith('#'):
+            accent_color = accent_color[1:]
+        r, g, b = tuple(int(accent_color[i:i+2], 16) for i in (0, 2, 4))
+        accent_color_rgb = colors.Color(r/255, g/255, b/255)
+        
+        # Create in-memory PDF
+        buffer = io.BytesIO()
+        doc = SimpleDocTemplate(buffer, pagesize=A4,
+                            rightMargin=72, leftMargin=72,
+                            topMargin=72, bottomMargin=72)
+        
+        # Styles
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            'Title',
+            parent=styles['Heading1'],
+            fontSize=18,
+            textColor=accent_color_rgb,
+            spaceAfter=10
+        )
+        
+        heading_style = ParagraphStyle(
+            'Heading',
+            parent=styles['Heading2'],
+            fontSize=14,
+            textColor=accent_color_rgb,
+            spaceAfter=6
+        )
+        
+        subheading_style = ParagraphStyle(
+            'Subheading',
+            parent=styles['Heading3'],
+            fontSize=12,
+            textColor=colors.black,
+            spaceAfter=3
+        )
+        
+        normal_style = styles['Normal']
+        
+        # Document elements
+        elements = []
+        
+        # Personal info section
+        personal_info = resume.get('personalInfo', {})
+        full_name = f"{personal_info.get('firstName', '')} {personal_info.get('lastName', '')}".strip()
+        
+        if full_name:
+            elements.append(Paragraph(full_name, title_style))
+        
+        if personal_info.get('title'):
+            elements.append(Paragraph(personal_info.get('title', ''), subheading_style))
+        
+        # Contact info
+        contact_info = []
+        if personal_info.get('email'):
+            contact_info.append(f"Email: {personal_info.get('email')}")
+        if personal_info.get('phone'):
+            contact_info.append(f"Phone: {personal_info.get('phone')}")
+        if personal_info.get('address'):
+            contact_info.append(f"Address: {personal_info.get('address')}")
+        
+        if contact_info:
+            elements.append(Spacer(1, 0.2*inch))
+            for info in contact_info:
+                elements.append(Paragraph(info, normal_style))
+        
+        elements.append(Spacer(1, 0.3*inch))
+        
+        # Experience section
+        if resume.get('experience'):
+            elements.append(Paragraph("Work Experience", heading_style))
+            elements.append(Spacer(1, 0.1*inch))
+            
+            for exp in resume.get('experience', []):
+                company = exp.get('company', '')
+                position = exp.get('position', '')
+                if company and position:
+                    elements.append(Paragraph(f"<b>{position}</b> at <b>{company}</b>", subheading_style))
+                
+                # Date range
+                date_range = []
+                if exp.get('startDate'):
+                    date_range.append(exp.get('startDate'))
+                if exp.get('currentJob'):
+                    date_range.append("Present")
+                elif exp.get('endDate'):
+                    date_range.append(exp.get('endDate'))
+                
+                if date_range:
+                    elements.append(Paragraph(" - ".join(date_range), normal_style))
+                
+                if exp.get('location'):
+                    elements.append(Paragraph(f"Location: {exp.get('location')}", normal_style))
+                
+                if exp.get('description'):
+                    elements.append(Paragraph(exp.get('description'), normal_style))
+                
+                elements.append(Spacer(1, 0.2*inch))
+        
+        # Education section
+        if resume.get('education'):
+            elements.append(Paragraph("Education", heading_style))
+            elements.append(Spacer(1, 0.1*inch))
+            
+            for edu in resume.get('education', []):
+                institution = edu.get('institution', '')
+                degree = edu.get('degree', '')
+                field = edu.get('fieldOfStudy', '')
+                
+                education_text = institution
+                if degree and field:
+                    education_text = f"<b>{degree}</b> in <b>{field}</b> at <b>{institution}</b>"
+                elif degree:
+                    education_text = f"<b>{degree}</b> at <b>{institution}</b>"
+                
+                elements.append(Paragraph(education_text, subheading_style))
+                
+                # Date range
+                date_range = []
+                if edu.get('startDate'):
+                    date_range.append(edu.get('startDate'))
+                if edu.get('endDate'):
+                    date_range.append(edu.get('endDate'))
+                
+                if date_range:
+                    elements.append(Paragraph(" - ".join(date_range), normal_style))
+                
+                if edu.get('gpa'):
+                    elements.append(Paragraph(f"GPA: {edu.get('gpa')}", normal_style))
+                
+                elements.append(Spacer(1, 0.2*inch))
+        
+        # Skills section
+        if resume.get('skills'):
+            elements.append(Paragraph("Skills", heading_style))
+            elements.append(Spacer(1, 0.1*inch))
+            
+            for category in resume.get('skills', []):
+                if category.get('items'):
+                    elements.append(Paragraph(category.get('category', 'Skills'), subheading_style))
+                    
+                    skill_texts = []
+                    for skill in category.get('items', []):
+                        skill_name = skill.get('name', '')
+                        skill_level = skill.get('level', 0)
+                        
+                        # Convert level (1-5) to stars or descriptive text
+                        level_text = "★" * skill_level + "☆" * (5 - skill_level)
+                        skill_texts.append(f"{skill_name}: {level_text}")
+                    
+                    if skill_texts:
+                        data = [[text] for text in skill_texts]
+                        skill_table = Table(data, colWidths=[400])
+                        skill_table.setStyle(TableStyle([
+                            ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+                            ('FONTSIZE', (0, 0), (-1, -1), 10),
+                            ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+                        ]))
+                        elements.append(skill_table)
+                    
+                    elements.append(Spacer(1, 0.1*inch))
+        
+        # Build the PDF
+        doc.build(elements)
+        
+        # Get the PDF content
+        pdf_content = buffer.getvalue()
+        buffer.close()
+        
+        # Encode the PDF as base64
+        pdf_base64 = base64.b64encode(pdf_content).decode('utf-8')
+        
+        resume_id = data.get('id', 'temp_' + str(len(resume_data) + 1))
+        resume_data[resume_id] = resume
+        
+        return jsonify({
+            "success": True,
+            "message": "PDF generation successful",
+            "id": resume_id,
+            "pdf": pdf_base64
+        })
+    except Exception as e:
+        logger.error(f"Error generating PDF: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/analyze-resume', methods=['POST'])
+def analyze_resume():
+    """Analyze a resume and provide suggestions for improvement."""
+    try:
+        data = request.json
+        if not data or 'resumeData' not in data:
+            return jsonify({"error": "No resume data provided"}), 400
+            
+        resume = data['resumeData']
+        
+        # Simple analysis - in a real app this would be more sophisticated
+        suggestions = []
+        
+        # Check personal info completeness
+        if not resume.get('personalInfo', {}).get('email'):
+            suggestions.append("Consider adding an email address for contact information")
+        
+        if not resume.get('personalInfo', {}).get('phone'):
+            suggestions.append("Consider adding a phone number for contact information")
+            
+        # Check experience descriptions
+        experiences = resume.get('experience', [])
+        for i, exp in enumerate(experiences):
+            if not exp.get('description') or len(exp.get('description', '')) < 50:
+                suggestions.append(f"Add more details to your experience at {exp.get('company', f'position {i+1}')}")
+        
+        # Check skills
+        skills = resume.get('skills', [])
+        if len(skills) == 0 or sum(len(category.get('items', [])) for category in skills) < 5:
+            suggestions.append("Add more skills to showcase your capabilities")
+            
+        analysis = {
+            "score": calculate_resume_score(resume),
+            "suggestions": suggestions,
+            "strengths": identify_strengths(resume),
+            "improvements": len(suggestions)
+        }
+        
+        return jsonify(analysis)
+    except Exception as e:
+        logger.error(f"Error analyzing resume: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+# Helper functions for resume parsing and analysis
+def extract_name(text):
+    """Extract name from resume text - simplified example."""
+    # In a real implementation, this would use NLP techniques
+    lines = text.split('\n')
+    if lines and lines[0].strip():
+        return lines[0].strip()
+    return "Unknown"
+
+def extract_email(text):
+    """Extract email from resume text - simplified example."""
+    import re
+    email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+    match = re.search(email_pattern, text)
+    if match:
+        return match.group(0)
+    return ""
+
+def extract_skills(text):
+    """Extract skills from resume text."""
+    # Common skills to look for - this would be more sophisticated in a real implementation
+    common_skills = [
+        "python", "javascript", "html", "css", "react", "node", "sql",
+        "java", "c++", "aws", "azure", "docker", "kubernetes", "agile",
+        "project management", "leadership", "communication"
+    ]
+    
+    found_skills = []
+    text_lower = text.lower()
+    
+    for skill in common_skills:
+        if skill in text_lower:
+            found_skills.append(skill)
+            
+    return found_skills
+
+def extract_experience(text):
+    """Extract work experience from resume text - simplified."""
+    # Very basic implementation
+    experience_section = ""
+    if "experience" in text.lower():
+        sections = text.lower().split("experience")
+        if len(sections) > 1:
+            experience_section = sections[1]
+    
+    return experience_section[:100] + "..." if len(experience_section) > 100 else experience_section
+
+def extract_education(text):
+    """Extract education from resume text - simplified."""
+    # Very basic implementation
+    education_section = ""
+    if "education" in text.lower():
+        sections = text.lower().split("education")
+        if len(sections) > 1:
+            education_section = sections[1]
+    
+    return education_section[:100] + "..." if len(education_section) > 100 else education_section
+
+def calculate_resume_score(resume):
+    """Calculate a basic score for the resume completeness."""
+    score = 0
+    max_score = 100
+    
+    # Personal info - up to 20 points
+    personal_info = resume.get('personalInfo', {})
+    if personal_info.get('firstName') and personal_info.get('lastName'):
+        score += 5
+    if personal_info.get('email'):
+        score += 5
+    if personal_info.get('phone'):
+        score += 5
+    if personal_info.get('address'):
+        score += 5
+    
+    # Experience - up to 30 points
+    experiences = resume.get('experience', [])
+    if len(experiences) > 0:
+        score += min(len(experiences) * 10, 30)
+    
+    # Education - up to 20 points
+    education = resume.get('education', [])
+    if len(education) > 0:
+        score += min(len(education) * 10, 20)
+    
+    # Skills - up to 30 points
+    skills = resume.get('skills', [])
+    skill_count = sum(len(category.get('items', [])) for category in skills)
+    score += min(skill_count * 3, 30)
+    
+    return min(score, max_score)
+
+def identify_strengths(resume):
+    """Identify strengths in the resume."""
+    strengths = []
+    
+    # Check for comprehensive personal info
+    personal_info = resume.get('personalInfo', {})
+    personal_info_fields = sum(1 for v in personal_info.values() if v)
+    if personal_info_fields >= 5:
+        strengths.append("Comprehensive personal information")
+    
+    # Check for detailed work experience
+    experiences = resume.get('experience', [])
+    detailed_experiences = [exp for exp in experiences if exp.get('description') and len(exp.get('description', '')) > 100]
+    if len(detailed_experiences) >= 1:
+        strengths.append("Detailed work experience descriptions")
+    
+    # Check for education details
+    education = resume.get('education', [])
+    if len(education) >= 1:
+        strengths.append("Educational background included")
+    
+    # Check for organized skills
+    skills = resume.get('skills', [])
+    if len(skills) >= 2:
+        strengths.append("Well-organized skills by categories")
+    
+    return strengths
+
+if __name__ == '__main__':
+    port = int(os.environ.get('PYTHON_PORT', 5001))
+    app.run(host='0.0.0.0', port=port, debug=True)
+    logger.info(f"Python backend server started on port {port}")
